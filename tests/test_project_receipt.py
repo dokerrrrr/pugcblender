@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from pugc_codec import decode_raw, encode_raw
+from pugc_codec import convert_layout, decode_raw, encode_raw
 from ugc_project import (approve_road, build, game_records, load_json, place, project_from_map,
                          read_with_receipt, save_json, transform)
 
@@ -100,6 +100,62 @@ class ProjectReceiptTest(unittest.TestCase):
         result = self.import_project("--receipt", alternate, "--origin-x-cm", "48321.25")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(load_json(self.destination)["instances"][0]["id"], "first")
+
+    def native_receipt(self):
+        raw = decode_raw(self.source.read_bytes())
+        return {"schema": 2, "coordinate_space": "game-xyz-cm",
+                "pugc_sha256": self.receipt["pugc_sha256"], "instances": self.receipt["instances"],
+                "approved_road": {"pavement": {key: raw["objects"][1][key]
+                                               for key in ("objectId", "spawnTransform")}}}
+
+    def test_game_space_receipt_uses_selected_authoring_origin_and_round_trips(self):
+        native = self.native_receipt()
+        raw = decode_raw(self.source.read_bytes())
+        save_json(self.sidecar, native)
+        default_layout, receipt = read_with_receipt(self.source)
+        self.assertEqual(receipt["origin_x_cm"], 50000)
+        self.assertEqual(default_layout, convert_layout(raw, 50000))
+        chosen_origin = 42000
+        result = self.import_project("--origin-x-cm", str(chosen_origin))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        imported = load_json(self.destination)
+        expected = convert_layout(raw, chosen_origin)["objects"][1]["spawnTransform"]
+        self.assertEqual(imported["origin_x_cm"], chosen_origin)
+        self.assertEqual(imported["schema"], 1)
+        self.assertEqual(imported["instances"][0]["review"], {"ok": True})
+        self.assertEqual(imported["approved_road"]["pavement"]["transform"], expected)
+        self.assertEqual(imported["instances"][1]["transform"], expected)
+        self.assertEqual(game_records(imported), raw)
+        output = self.directory / "native-import-rebuilt.pugc"
+        rebuilt_receipt = build(imported, output)
+        self.assertEqual(rebuilt_receipt["schema"], 1)
+        self.assertEqual(decode_raw(output.read_bytes()), raw)
+        self.assertEqual(load_json(self.sidecar), native)
+        check = self.run_cli("validate_pugc.py", self.source)
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+    def test_game_space_receipt_rejects_mismatched_metadata_and_approvals(self):
+        native = self.native_receipt()
+        approvals = deepcopy(native["approved_road"])
+        approvals["pavement"]["spawnTransform"]["translation"]["x"] += .01
+        reserved = deepcopy(native["instances"])
+        reserved[0]["spawnTransform"] = {}
+        for changes, message in (
+            ({"coordinate_space": "authoring-xyz-cm"}, "game-xyz-cm"),
+            ({"origin_x_cm": 50000}, "authoring origin"),
+            ({"layout_version": 2}, "layout version"),
+            ({"pugc_sha256": "0" * 64}, "SHA-256"),
+            ({"instances": [native["instances"][2], *native["instances"][:2]]}, "same index"),
+            ({"instances": reserved}, "reserved"),
+            ({"approved_road": approvals}, "approved_road"),
+            ({"approved_road": self.receipt["approved_road"]}, "approved_road"),
+        ):
+            with self.subTest(changes=changes):
+                save_json(self.sidecar, {**native, **changes})
+                result = self.import_project()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.destination.exists())
 
     def test_legacy_import_and_receipt_keep_game_placement(self):
         snapshot = transform((491.23, -27.89, 11.7), 0, (.8, 1.25, .35))
@@ -192,7 +248,7 @@ class ProjectReceiptTest(unittest.TestCase):
         invalid_rotation["pavement"]["transform"]["rotation"] = dict.fromkeys("xyzw", 0)
         changes = (
             ({"pugc_sha256": "0" * 64}, "SHA-256"),
-            ({"schema": 2}, "unsupported receipt schema"),
+            ({"schema": 3}, "unsupported receipt schema"),
             ({"origin_x_cm": True}, "finite number"),
             ({"instances": [{**entries[0], "id": entries[1]["id"]}, *entries[1:]]}, "unique string"),
             ({"instances": entries[:-1]}, "object count"),

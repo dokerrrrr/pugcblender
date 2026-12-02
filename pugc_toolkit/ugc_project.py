@@ -25,6 +25,7 @@ from .ugc_storage import (PublicationError, atomic_write, json_bytes, lock_outpu
 from .ugc_validation import ZONES, finite as _finite_number, game_header_diagnostics, project_errors, validate
 
 DEFAULT_ORIGIN_X_CM = 50000
+NATIVE_RECEIPT_SPACE = "game-xyz-cm"
 
 
 def load_json(path):
@@ -285,17 +286,21 @@ def _current_approvals(approvals, instances, objects, origin):
 
 def _verify_receipt(receipt, raw, digest, origin_override):
     if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int
-            or receipt["schema"] != 1):
-        raise ValueError("unsupported receipt schema (expected 1)")
+            or receipt["schema"] not in (1, 2)):
+        raise ValueError("unsupported receipt schema (expected 1 or 2)")
+    native = receipt["schema"] == 2
+    if native and (receipt.get("coordinate_space") != NATIVE_RECEIPT_SPACE
+                   or {"origin_x_cm", "layout_version"} & receipt.keys()):
+        raise ValueError("schema 2 receipt must use game-xyz-cm without an authoring origin or layout version")
     if "layout_version" in receipt and (type(receipt["layout_version"]) is not int
                                         or receipt["layout_version"] != LAYOUT_VERSION):
         raise ValueError(f"unsupported layout_version (expected {LAYOUT_VERSION})")
     if receipt.get("pugc_sha256") != digest:
         raise ValueError("SHA-256 does not match the PUGC file")
     origin = receipt.get("origin_x_cm")
-    if not _finite_number(origin):
+    if not native and not _finite_number(origin):
         raise ValueError("origin_x_cm must be a finite number")
-    if origin_override is not None and origin_override != origin:
+    if not native and origin_override is not None and origin_override != origin:
         raise ValueError("origin override does not match the receipt")
 
     instances, objects = receipt.get("instances"), raw.get("objects")
@@ -313,23 +318,42 @@ def _verify_receipt(receipt, raw, digest, origin_override):
             raise ValueError(f"{label}.id must be a nonempty, unique string")
         if not isinstance(assembly, str) or not assembly or meta.get("zone") not in ZONES:
             raise ValueError(f"{label} must have a nonempty assembly and a supported zone")
-        if "transform" in meta or "game_original" in meta:
+        if {"transform", "game_original"} & meta.keys() or (native and "spawnTransform" in meta):
             raise ValueError(f"{label} contains fields reserved for the project")
         by_id[key] = (meta, obj)
 
     approved = receipt.get("approved_road", {})
     if not isinstance(approved, dict):
         raise ValueError("approved_road must be an object")
+    transform_key = "spawnTransform" if native else "transform"
     for key, approval in approved.items():
         meta, obj = by_id.get(key, ({}, {}))
         if (meta.get("zone") != "road" or not isinstance(approval, dict)
-                or approval.keys() != {"objectId", "transform"}
+                or approval.keys() != {"objectId", transform_key}
                 or type(approval["objectId"]) is not int or approval["objectId"] != meta["objectId"]
-                or not _valid_transform(approval["transform"]) or not _valid_transform(obj.get("spawnTransform"))
-                or not (_approval_matches_map(approval["transform"], obj, origin)
-                        or ("layout_version" not in receipt
-                            and _approval_matches_map(approval["transform"], obj, origin, legacy_transform)))):
+                or not _valid_transform(approval[transform_key]) or not _valid_transform(obj.get("spawnTransform"))):
             raise ValueError(f"approved_road[{key!r}] does not match the PUGC road instance")
+        snapshot = approval[transform_key]
+        matches = (snapshot == obj["spawnTransform"] if native else
+                   _approval_matches_map(snapshot, obj, origin) or
+                   ("layout_version" not in receipt and _approval_matches_map(snapshot, obj, origin, legacy_transform)))
+        if not matches:
+            raise ValueError(f"approved_road[{key!r}] does not match the PUGC road instance")
+
+
+def _authoring_receipt(receipt, origin_override):
+    """Adapt a verified native receipt to the authoring basis without rewriting it."""
+    if receipt["schema"] == 1:
+        return receipt
+    origin = DEFAULT_ORIGIN_X_CM if origin_override is None else origin_override
+    normalized = {key: value for key, value in receipt.items() if key != "coordinate_space"}
+    normalized.update(schema=1, layout_version=LAYOUT_VERSION, origin_x_cm=origin)
+    if "approved_road" in receipt:
+        normalized["approved_road"] = {
+            key: {"objectId": row["objectId"], "transform": _layout_transform(row, origin)}
+            for key, row in receipt["approved_road"].items()
+        }
+    return normalized
 
 
 def raw_with_receipt(path, receipt_path=None, origin_x_cm=None, *, ignore_receipt=False):
@@ -354,7 +378,7 @@ def raw_with_receipt(path, receipt_path=None, origin_x_cm=None, *, ignore_receip
         except ValueError as exc:
             raise ValueError(f"Receipt {sidecar}: {exc}") from exc
         require_no_transaction(path)
-        return raw, receipt
+        return raw, _authoring_receipt(receipt, origin_x_cm)
 
     entries = raw.get("objects")
     receipt = {"pugc_sha256": digest, "origin_x_cm": DEFAULT_ORIGIN_X_CM if origin_x_cm is None else origin_x_cm,
@@ -439,7 +463,8 @@ def _parser(prog, machine):
     receipts = load.add_mutually_exclusive_group()
     receipts.add_argument("--receipt", type=Path, help="Use this companion JSON instead of the adjacent file")
     receipts.add_argument("--ignore-receipt", action="store_true", help="Import only the binary map")
-    load.add_argument("--origin-x-cm", type=float, help="Use this origin when importing a map without its receipt")
+    load.add_argument("--origin-x-cm", type=float,
+                      help="Authoring origin for a map with no receipt or a game-space receipt")
     write = action("build", "project", "pugc")
     write.add_argument("--raw-json")
     write.add_argument("--version-from", type=Path, metavar="MAP",

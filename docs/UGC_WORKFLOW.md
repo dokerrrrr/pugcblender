@@ -18,6 +18,16 @@ pugc blender preview -- --pugc "$UGC_WORK/map.pugc" --out "$UGC_WORK/preview.png
 
 The preview frames placed objects by default. `--frame island` shows the island, and `--frame all` includes both the island and the placements. A map without objects shows the island. `--view top` shows the view from above. Add `--mode textured` to apply available native textures. `--save-blend PATH` saves the scene in authoring meters and packs the textures used in a textured preview.
 
+For a street-level check, provide an explicit eye and target in **authoring XYZ metres**. Use a known walkable surface height plus about 1.65 m for the eye Z. The example uses a surface at Z = 10.64 m; substitute the actual surface height for your map.
+
+```sh
+pugc --json blender preview -- --pugc "$UGC_WORK/map.pugc" \
+  --out "$UGC_WORK/street.png" --eye-m 485 485 12.29 \
+  --target-m 485 510 12.29 --fov-deg 65 --size 1280 720
+```
+
+An explicit camera overrides the preset `--view` and `--frame`. The JSON result records the map SHA-256, the projection, the resolution and the requested camera settings.
+
 Compare a Blender reference with the saved map in one command. The comparison uses the same camera for each pair and records material coverage in `comparison.json`.
 
 ```sh
