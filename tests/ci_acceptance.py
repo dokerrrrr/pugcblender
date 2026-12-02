@@ -24,6 +24,10 @@ OPTIONAL = {
     "test_codec_and_mesh.MeshTest.test_full_mesh_after_sample_and_material_sections",
     "test_machine_cli.MachineCliTest.test_blender_resource_and_usage_statuses",
     "test_machine_cli.MachineCliTest.test_blender_finding_has_exit_two_and_preserves_artifacts",
+    "test_machine_cli.MachineCliTest.test_compare_flight_validation_and_publication",
+    "test_machine_cli.MachineCliTest.test_extract_checks_output_alias_and_rejects_a_scene_without_faces",
+    "test_machine_cli.MachineCliTest.test_preview_camera_validates_before_loading_assets",
+    "test_machine_cli.MachineCliTest.test_preview_refuses_input_aliases",
     "test_pugc_container.NodeContainerTest.test_python_node_python_round_trip",
     "test_pugc_container.NodeContainerTest.test_node_encodes_game_coordinates_that_python_reads_verbatim",
     "test_route_audit.RouteAuditTest.test_directed_join_measures_step_and_overlapping_surfaces",
@@ -131,11 +135,12 @@ def readme_workflows(work):
 def prepare_integration(work):
     from pugc_toolkit.resources import ASSET_DIR
 
-    for tool in ("blender", "node", "openssl"):
+    for tool in ("blender", "node", "openssl", "ffmpeg"):
         if shutil.which(tool) is None:
             raise ValueError(f"Required integration executable is missing: {tool}")
     versions = {"python": sys.version, "commit": git("rev-parse", "HEAD")}
-    for tool, flag in (("blender", "--version"), ("node", "--version"), ("openssl", "version")):
+    for tool, flag in (("blender", "--version"), ("node", "--version"), ("openssl", "version"),
+                       ("ffmpeg", "-version")):
         versions[tool] = run(tool, flag, capture_output=True, text=True).stdout.splitlines()[0]
     write_json(work / "versions.json", versions)
     mesh, source = work / "route-meshes.zip", work / "source.npz"

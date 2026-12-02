@@ -1,6 +1,6 @@
 # PUGC container and coordinates
 
-The binary `.pugc` wrapper records the container version. The main codec reads and writes version 3. Payload fields `dataVersion` and `buildVersion` are checked at the game-data and profile levels. `schema: 1` applies to the editable project and JSON sidecar. The Toolkit package has a separate release version. [Project and sidecar formats](UGC_FORMATS.md)
+The binary `.pugc` wrapper records the container version. The main codec reads and writes version 3. Payload fields `dataVersion` and `buildVersion` are checked at the game-data and profile levels. Blender writes schema 1 for editable projects and JSON sidecars and can read pugcthreejs schema 2 sidecars. The Toolkit package has a separate release version. [Project and sidecar formats](UGC_FORMATS.md)
 
 | Entry point | Container inputs and outputs | Coordinates |
 | --- | --- | --- |

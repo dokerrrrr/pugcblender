@@ -50,6 +50,8 @@ In a project without `layout_version`, the builder reconstructs each imported in
 
 The sidecar contains instance annotations from the project, including extra fields. Tools read geometry from the binary map. Sidecar `instances` include annotations and omit `transform` and `game_original`. The optional `approved_road` maps instance IDs to snapshots from `approve-road`. Each snapshot contains `objectId` and `transform` in authoring coordinates and must match an instance in zone `road` within conversion rounding. An absent `approved_road` is equivalent to an empty collection. Import converts snapshots from old pairs to `layout_version: 2`.
 
+Readers also accept schema 2 sidecars written by **pugcthreejs**. They must declare `coordinate_space: "game-xyz-cm"` and omit `origin_x_cm` and `layout_version`. The same binary hash and ordered instance checks apply. An approved road uses `spawnTransform` and must exactly match the corresponding game object before conversion to authoring space. Blender then uses 50,000 cm as the authoring origin unless you pass `--origin-x-cm`. The input sidecar is never rewritten. Blender projects and newly built sidecars still use schema 1.
+
 ```json
 {
   "schema": 1,
@@ -81,7 +83,7 @@ Pass the `.pugc` and the path to a new project. Import uses the adjacent `.pugc.
 pugc import /path/to/map.pugc /path/to/project.json
 ```
 
-For a third-party map without a sidecar, IDs are assigned in order as `import-0000`, `import-0001`, and so on. Use `--ignore-receipt` to import the same way when an incompatible sidecar exists. `--origin-x-cm` sets the origin when importing a binary. For a verified pair, a supplied origin must match the saved value.
+For a third-party map without a sidecar, IDs are assigned in order as `import-0000`, `import-0001`, and so on. Use `--ignore-receipt` to import the same way when an incompatible sidecar exists. `--origin-x-cm` sets the origin for a map without a sidecar or with a schema 2 sidecar. For a verified schema 1 pair, a supplied origin must match the saved value.
 
 ```sh
 pugc import /path/to/map.pugc /path/to/project.json \

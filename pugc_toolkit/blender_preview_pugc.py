@@ -3,6 +3,7 @@ blender -b --python blender_preview_pugc.py -- --pugc map.pugc --meshes ugc_mesh
 Use --save-blend filename.blend to save reviewed scene separately (not in this kit).
 """
 import argparse
+from math import dist, isfinite, radians
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -14,13 +15,15 @@ import numpy as np
 
 from . import cli_protocol as cli
 from .base_level import (
-    ISLAND_BOUNDS_M, ISLAND_Z_RANGE_M, WATER_Z_M, add_arguments, environment_metadata, resolve_base_level,
+    ISLAND_BOUNDS_M, ISLAND_Z_RANGE_M, WATER_Z_M, add_arguments, base_level_candidates,
+    environment_metadata, resolve_base_level,
 )
 from .blender_base_level import add_base_level
 from .blender_render import GameMaterials, configure_cycles, mesh, overview_camera
 from .mesh_library import MeshLibrary
 from .resources import MESHES, TEXTURES
 from .ugc_project import read_with_receipt
+from .ugc_storage import lock_outputs, output_paths
 
 def args(machine=False):
     tail=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
@@ -35,12 +38,36 @@ def args(machine=False):
     p.add_argument("--samples", type=int, default=18, help="Cycles sample count in textured mode")
     p.add_argument("--frame", choices=("objects", "island", "all"), default="objects",
                    help="Frame the placed objects, the island, or both (default: %(default)s)")
+    p.add_argument("--eye-m", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                   help="Perspective camera position in authoring XYZ metres (requires --target-m)")
+    p.add_argument("--target-m", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                   help="Perspective camera target in authoring XYZ metres (requires --eye-m)")
+    p.add_argument("--fov-deg", type=float,
+                   help="Horizontal FOV for a perspective camera (default: 60)")
+    p.add_argument("--size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"), default=(1250, 880),
+                   help="Output size in pixels (default: 1250 880)")
     p.add_argument("--receipt")
     p.add_argument("--origin-x-cm", type=float)
     add_arguments(p)
     options = p.parse_args(tail)
     if options.samples < 1:
         p.error("--samples must be positive")
+    if not all(4 <= n <= 16384 for n in options.size):
+        p.error("--size requires dimensions from 4 to 16384 pixels")
+    if (options.eye_m is None) != (options.target_m is None):
+        p.error("--eye-m and --target-m must be supplied together")
+    if options.eye_m is not None:
+        if not all(isfinite(n) and abs(n) <= 1e9 for n in (*options.eye_m, *options.target_m)):
+            p.error("--eye-m and --target-m must contain finite coordinates within ±1e9 metres")
+        distance = dist(options.eye_m, options.target_m)
+        if not isfinite(distance) or distance < 1e-5:
+            p.error("--eye-m and --target-m must be distinct")
+        fov = 60 if options.fov_deg is None else options.fov_deg
+        if not 1 <= fov <= 170:
+            p.error("--fov-deg must be between 1 and 170 degrees")
+        options.fov_deg = fov
+    elif options.fov_deg is not None:
+        p.error("--fov-deg requires --eye-m and --target-m")
     cli.archive_argument(options, p, "--meshes")
     if options.mode == "textured":
         cli.archive_argument(options, p, "--textures")
@@ -48,11 +75,29 @@ def args(machine=False):
 
 def main(*, machine=False):
     a, parser = args(machine)
-    if a.mode == "geometry":
-        return render_preview(a, parser, machine, None)
-    with ZipFile(a.textures) as archive, TemporaryDirectory() as directory:
-        materials = GameMaterials(archive, a.bindings, Path(directory), pack_images=bool(a.save_blend))
-        return render_preview(a, parser, machine, materials)
+    png = bpy.path.abspath(a.out)
+    if not png.lower().endswith(".png"):
+        png += ".png"
+    requested = [png]
+    if a.save_blend:
+        blend = bpy.path.abspath(a.save_blend)
+        if not blend.lower().endswith(".blend"):
+            blend += ".blend"
+        requested.append(blend)
+    receipt = a.receipt if a.receipt is not None else str(a.pugc) + ".json"
+    base_inputs = (a.base_level,) if a.base_level is not None else base_level_candidates()
+    checked = output_paths(requested, inputs=(a.pugc, receipt, a.meshes,
+                           a.textures if a.mode == "textured" else None, a.bindings,
+                           bpy.data.filepath or None, *base_inputs))
+    a.out = str(checked[0])
+    if a.save_blend:
+        a.save_blend = str(checked[1])
+    with lock_outputs(checked):
+        if a.mode == "geometry":
+            return render_preview(a, parser, machine, None)
+        with ZipFile(a.textures) as archive, TemporaryDirectory() as directory:
+            materials = GameMaterials(archive, a.bindings, Path(directory), pack_images=bool(a.save_blend))
+            return render_preview(a, parser, machine, materials)
 
 
 def render_preview(a, parser, machine, materials):
@@ -91,7 +136,7 @@ def render_preview(a, parser, machine, materials):
     datum_x = 2 * origin_x_cm / 100
     x0, y0, x1, y1 = ISLAND_BOUNDS_M
     island_bounds = [(datum_x - x1, y0, WATER_Z_M), (datum_x - x0, y1, ISLAND_Z_RANGE_M[1])]
-    frame = a.frame if objects else "island"
+    frame = "custom" if a.eye_m is not None else a.frame if objects else "island"
     bounds = []
     if frame in ("objects", "all"):
         bpy.context.view_layer.update()
@@ -107,27 +152,44 @@ def render_preview(a, parser, machine, materials):
         scene.render.engine='BLENDER_WORKBENCH'
         scene.display.shading.light='STUDIO';scene.display.shading.color_type='OBJECT'
         scene.display.shading.show_cavity=False;scene.display.shading.show_shadows=False
+        if scene.world is None:
+            scene.world = bpy.data.worlds.new("Preview world")
         scene.world.color=(.17,.2,.24)
-    scene.render.resolution_x=1250;scene.render.resolution_y=880;scene.render.resolution_percentage=100
+    scene.render.resolution_x, scene.render.resolution_y = a.size
+    scene.render.resolution_percentage = 100
+    scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1
     scene.render.image_settings.file_format='PNG'
+    scene.render.use_file_extension = False
     camera_data = bpy.data.cameras.new("QA_Camera")
     cam = bpy.data.objects.new("QA_Camera", camera_data)
     scene.collection.objects.link(cam)
     aspect = scene.render.resolution_x / scene.render.resolution_y
-    cam.data.type = 'ORTHO'
-    cam.matrix_world, cam.data.ortho_scale, cam.data.clip_end = overview_camera(bounds, a.view, aspect)
+    if frame == "custom":
+        cam.data.type = "PERSP"
+        cam.data.sensor_fit = "HORIZONTAL"
+        cam.data.angle = radians(a.fov_deg)
+        cam.location = a.eye_m
+        cam.rotation_euler = (Vector(a.target_m) - cam.location).to_track_quat("-Z", "Y").to_euler()
+        cam.data.clip_start, cam.data.clip_end = .05, max(10000, 2 * dist(a.eye_m, a.target_m))
+    else:
+        cam.data.type = "ORTHO"
+        cam.matrix_world, cam.data.ortho_scale, cam.data.clip_end = overview_camera(bounds, a.view, aspect)
     scene.camera = cam
-    output = bpy.path.abspath(a.out) if machine else a.out
-    scene.render.filepath=a.out;bpy.ops.render.render(write_still=True)
-    if a.save_blend:bpy.ops.wm.save_as_mainfile(filepath=a.save_blend,compress=True)
+    scene.render.filepath = a.out
+    bpy.ops.render.render(write_still=True)
+    if a.save_blend:
+        bpy.ops.wm.save_as_mainfile(filepath=a.save_blend, compress=True)
     if machine:
-        # Blender appends the image extension when the selected name has none.
-        preview = output if output.lower().endswith(".png") else output + ".png"
-        artifacts = {"preview": preview}
+        artifacts = {"preview": a.out}
         if a.save_blend:
             artifacts["blend"] = bpy.data.filepath
-        data = {"objects": len(objects), "object_ids": ids, "frame": frame,
-                "environment": environment_metadata()}
+        camera = {"projection": cam.data.type, "resolution": list(a.size)}
+        if frame == "custom":
+            camera.update(eye_m=a.eye_m, target_m=a.target_m, fov_deg=a.fov_deg)
+        else:
+            camera["view"] = a.view
+        data = {"objects": len(objects), "object_ids": ids, "frame": frame, "camera": camera,
+                "pugc_sha256": receipt["pugc_sha256"], "environment": environment_metadata()}
         if materials:
             data.update(material_coverage=materials.coverage(), result_materials=materials.rows)
         return cli.response(data, artifacts=artifacts)

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import nullcontext
 from math import atan, degrees
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ import numpy as np
 
 from . import cli_protocol as cli
 from . import geometry_report as coverage
-from .base_level import add_arguments, environment_metadata, resolve_base_level
+from .base_level import add_arguments, base_level_candidates, environment_metadata, resolve_base_level
 from .blender_base_level import add_base_level
 from .blender_extract_geometry import extract
 from .blender_render import GameMaterials, configure_cycles, material, mesh, overview_camera
@@ -24,6 +25,7 @@ from .mesh_library import MeshLibrary
 from .resources import MESHES, TEXTURES
 from .ugc_geometry import apply_matrix, placement_matrix, select_source_geometry, source_geometry
 from .ugc_project import load_json, read_with_receipt, save_json
+from .ugc_storage import install_staged, lock_outputs, output_paths
 
 
 def import_source(group, objects, slots, arrays, alignment, neutral, issues):
@@ -175,14 +177,21 @@ def render(scene, path):
     bpy.ops.render.render(write_still=True)
 
 
-def flythrough(scene, camera, records, alignment, ratio, output, directory, fps):
+def validate_flight(records):
     if len(records) < 2 or any(record["type"] != "PERSP" for record in records):
-        raise ValueError("Flythrough requires at least two perspective cameras")
+        raise cli.CliError(cli.USAGE, "flight_cameras_invalid", "Flythrough requires two or more perspective cameras.",
+                           "Select matching perspective cameras in path order using --cameras.", field="--cameras")
     signatures = [{key: record[key] for key in ("resolution", "pixel_aspect", "lens_mm", "sensor_fit",
-                                               "sensor_width", "sensor_height", "shift_x", "shift_y")}
+                                               "sensor_width", "sensor_height", "shift_x", "shift_y",
+                                               "clip_start", "clip_end")}
                   for record in records]
     if any(sig != signatures[0] for sig in signatures):
-        raise ValueError("Flythrough cameras must have matching optics and resolution")
+        raise cli.CliError(cli.USAGE, "flight_cameras_invalid",
+                           "Flythrough cameras must share optics, clipping and resolution.",
+                           "Match the camera settings in Blender or select different cameras.", field="--cameras")
+
+
+def flythrough(scene, camera, records, alignment, ratio, output, directory, fps, executable):
     locations, rotations = [], []
     for record in records:
         configure_camera(scene, camera, record, alignment, ratio)
@@ -198,9 +207,21 @@ def flythrough(scene, camera, records, alignment, ratio, output, directory, fps)
             frame += 1
     camera.location, camera.rotation_quaternion = locations[-1], rotations[-1]
     render(scene, directory / f"flight-{frame:04}.png")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", str(fps), "-i",
-                    str(directory / "flight-%04d.png"), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(output)], check=True)
+    with TemporaryDirectory(prefix=".pugc-flight-", dir=output.parent) as temp:
+        staged = Path(temp) / "flight.mp4"
+        process = subprocess.run([executable, "-hide_banner", "-loglevel", "error", "-nostdin",
+                                  "-framerate", str(fps), "-i", str(directory / "flight-%04d.png"),
+                                  "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                                  "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(staged)],
+                                 capture_output=True, text=True)
+        if process.returncode or not staged.is_file() or not staged.stat().st_size:
+            raise cli.CliError(cli.FAILED, "video_encode_failed",
+                               process.stderr.strip() or "FFmpeg did not produce a video.",
+                               "Verify that your FFmpeg build includes libx264 and review the saved comparison frames.",
+                               path=output, field="--flythrough")
+        with staged.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        install_staged(staged, output)
 
 
 def main(*, machine=False):
@@ -226,20 +247,24 @@ def main(*, machine=False):
     parser.add_argument("--strict", action="store_true", help="Require camera and landmark coverage")
     add_arguments(parser)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
-    if args.fps < 1 or args.samples < 1:
-        parser.error("--fps and --samples must be positive")
+    if not 1 <= args.fps <= 120 or args.samples < 1:
+        parser.error("--fps must be 1–120 and --samples must be positive")
+    if args.flythrough and args.flythrough.suffix.lower() != ".mp4":
+        parser.error("--flythrough requires an .mp4 output")
     cli.archive_argument(args, parser, "--meshes")
     if args.mode == "textured" and args.textures is None:
         args.textures = TEXTURES
     if args.textures is not None:
         cli.archive_argument(args, parser, "--textures")
-    if args.flythrough and shutil.which("ffmpeg") is None:
+    executable = shutil.which("ffmpeg") if args.flythrough else None
+    if args.flythrough and executable is None:
         if machine:
             raise cli.CliError(cli.RESOURCE, "ffmpeg_missing", "Recording a flythrough requires FFmpeg on PATH.",
                                "Add FFmpeg to PATH or omit --flythrough.", field="--flythrough")
         parser.error("Recording a flythrough requires FFmpeg on PATH.")
     directory = Path(args.out).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
+    report_path = directory / "comparison.json"
+    active_blend = bpy.data.filepath or None
     project = load_json(args.project) if args.project else {}
     data, receipt = read_with_receipt(args.pugc, args.receipt, args.origin_x_cm)
     source_path = args.source.expanduser().resolve()
@@ -251,6 +276,9 @@ def main(*, machine=False):
     supported = [record for record in cameras if record["type"] in {"PERSP", "ORTHO"}]
     use_all = args.all_cameras or is_blend
     if not supported and use_all and not args.cameras:
+        if not len(arrays["verts"]):
+            raise cli.CliError(cli.INVALID, "source_geometry_empty", "The selected source has no vertices.",
+                               "Select a Blender scene that contains visible meshes.", path=source_path, field="source")
         cameras = supported = overview_cameras(arrays["verts"])
     by_key = {record["id"]: record for record in cameras}
     by_key.update({record["name"]: record for record in cameras if not record["instance"]})
@@ -258,6 +286,20 @@ def main(*, machine=False):
     keys = args.cameras or ([record["id"] for record in supported] if use_all else [default_key])
     selected = {key: by_key[key] for key in keys if key in by_key and by_key[key]["type"] in {"PERSP", "ORTHO"}}
     missing_cameras = [key for key in keys if key not in selected]
+    flight_records = [selected[key] for key in keys if key in selected]
+    if args.flythrough and not missing_cameras:
+        validate_flight(flight_records)
+    directory.mkdir(parents=True, exist_ok=True)
+    png_outputs = [directory / f"{index:02}-{side}.png"
+                   for index in range(1, len(flight_records) + 1) for side in ("source", "result")]
+    receipt_input = args.receipt if args.receipt is not None else str(args.pugc) + ".json"
+    base_inputs = (args.base_level,) if args.base_level is not None else base_level_candidates()
+    outputs = [report_path, *png_outputs] + ([args.flythrough] if args.flythrough else [])
+    paths = output_paths(outputs, inputs=(source_path, active_blend, args.pugc, receipt_input, args.project,
+                                          args.meshes, args.textures, args.bindings, *base_inputs))
+    if args.flythrough:
+        args.flythrough = paths[-1]
+    flight_error = None
     targets = {}
     for key in keys:
         camera_labels = {key}
@@ -304,7 +346,9 @@ def main(*, machine=False):
               "game_to_authoring": "Reflect world X about the authoring datum, then convert cm to m",
               "frames": [], "issues": [], "source_materials": [], "result_materials": [], "missing_meshes": []}
     source_refs = import_source(source, objects, slots, arrays, alignment, neutral, report["source_materials"])
-    with (ZipFile(args.textures) if args.mode == "textured" else nullcontext()) as textures, TemporaryDirectory() as tmp:
+    with (lock_outputs(paths),
+          ZipFile(args.textures) if args.mode == "textured" else nullcontext() as textures,
+          TemporaryDirectory() as tmp):
         scratch = Path(tmp)
         game_materials = GameMaterials(textures, args.bindings, scratch) if textures is not None else None
         tracked = {key for landmark in project.get("landmarks", []) for key in landmark.get("result", [])}
@@ -368,14 +412,19 @@ def main(*, machine=False):
                                      findings=len(report["issues"]), required=args.strict,
                                      requested_item="project.landmarks for selected cameras"),
         )
-        save_json(directory / "comparison.json", report)
+        save_json(report_path, report)
         if args.flythrough and report["geometry_check"]["status"] == "complete":
-            records = [selected[key] for key in keys]
-            flythrough(scene, camera, records, alignment, ratio, args.flythrough, scratch, args.fps)
-            report["flythrough"] = str(args.flythrough)
-            save_json(directory / "comparison.json", report)
+            try:
+                flythrough(scene, camera, flight_records, alignment, ratio, args.flythrough, scratch,
+                           args.fps, executable)
+            except (OSError, ValueError) as exc:
+                if not machine:
+                    raise
+                flight_error = cli.from_error(exc, path=args.flythrough)
+            else:
+                report["flythrough"] = str(args.flythrough)
+                save_json(report_path, report)
     if machine:
-        report_path = directory / "comparison.json"
         artifacts = {"report": report_path, "source_frames": [directory / row["source"] for row in report["frames"]],
                      "result_frames": [directory / row["result"] for row in report["frames"]]}
         if "flythrough" in report:
@@ -392,6 +441,9 @@ def main(*, machine=False):
         )
         diagnostics.extend(coverage.partial_diagnostics(report["geometry_check"], report_path))
         code = coverage.completion(report["geometry_check"])
+        if flight_error:
+            diagnostics.extend(flight_error["diagnostics"])
+            code = flight_error["exit_code"]
         summary = {"pugc_sha256": receipt["pugc_sha256"], "frames": len(report["frames"]),
                    "geometry_check": report["geometry_check"]}
         if "material_coverage" in report:

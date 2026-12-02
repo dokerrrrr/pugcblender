@@ -253,7 +253,7 @@ def main(*, machine=False):
     parser.add_argument("--meshes", default=MESHES)
     parser.add_argument("--profile", default=PROFILE)
     parser.add_argument("--receipt")
-    parser.add_argument("--origin-x-cm", type=float, help="Authoring origin for a map without a receipt")
+    parser.add_argument("--origin-x-cm", type=float, help="Authoring origin when the receipt does not set one")
     parser.add_argument("--out", required=True)
     parser.add_argument("--strict", action="store_true", help="Require complete coverage of the provided annotations")
     parser.add_argument("--require", nargs="+", choices=("road_joins", "viewpoints", "approved_road"),
