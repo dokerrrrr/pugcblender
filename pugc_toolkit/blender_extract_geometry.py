@@ -7,11 +7,15 @@ import base64
 import json
 import sys
 from collections import Counter
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import bpy
 import numpy as np
 
 from . import cli_protocol as cli
+from .ugc_storage import install_staged, lock_outputs, output_paths
 
 def material_record(material):
     if material is None:
@@ -134,8 +138,11 @@ def extract(scenes):
                     triangle_start += count
                 finally:
                     obj.to_mesh_clear()
-    if not vertices:
-        raise RuntimeError("No evaluated mesh objects in selected scenes")
+    if not triangle_start:
+        raise cli.CliError(cli.INVALID, "source_geometry_empty",
+                           "No evaluated mesh faces in selected scenes.",
+                           "Select a scene or view layer with visible mesh faces.",
+                           path=bpy.data.filepath or None)
     metadata = {"schema": 1, "blender": bpy.app.version_string, "scenes": scene_records,
                 "objects": objects, "cameras": cameras, "material_slots": materials}
     return dict(verts=np.concatenate(vertices), triangles=np.concatenate(triangles),
@@ -146,16 +153,23 @@ def extract(scenes):
 def main(*, machine=False):
     parser_type = cli.MachineParser if machine else argparse.ArgumentParser
     parser = parser_type(prog="pugc blender extract" if machine else None, description=__doc__)
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--all-scenes", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
-    result = extract(list(bpy.data.scenes) if args.all_scenes else [bpy.context.scene])
-    np.savez_compressed(args.out, **result)
+    requested = args.out if args.out.suffix == ".npz" else Path(str(args.out) + ".npz")
+    (output,) = output_paths((requested,), inputs=(bpy.data.filepath or None,))
+    with lock_outputs((output,)), TemporaryDirectory(prefix=".pugc-extract-", dir=output.parent) as temp:
+        result = extract(list(bpy.data.scenes) if args.all_scenes else [bpy.context.scene])
+        staged = Path(temp) / output.name
+        with staged.open("xb") as stream:
+            np.savez_compressed(stream, **result)
+            stream.flush()
+            os.fsync(stream.fileno())
+        install_staged(staged, output)
     if machine:
-        output = args.out if args.out.endswith(".npz") else args.out + ".npz"
         return cli.response({"vertices": len(result["verts"]), "triangles": len(result["triangles"])},
                             artifacts={"source_npz": output})
-    print(f"EXPORTED {args.out}: {len(result['verts'])} vertices, {len(result['triangles'])} triangles")
+    print(f"EXPORTED {output}: {len(result['verts'])} vertices, {len(result['triangles'])} triangles")
 
 
 if __name__ == "__main__":

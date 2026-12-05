@@ -71,7 +71,8 @@ class AssetPacksTest(unittest.TestCase):
             previous = output.read_bytes()
             source_bytes = source.read_bytes()
             self.assertEqual(asset_packs.fetch("small", output, offline=True)["data"]["cache"], "verified")
-            with patch.multiple(asset_packs, ASSET_DIR=self.work / "absent", MESHES=self.work / "absent.zip"):
+            with (patch.multiple(asset_packs, ASSET_DIR=self.work / "absent", MESHES=self.work / "absent.zip"),
+                  patch.object(asset_packs, "asset_candidates", return_value=())):
                 with self.assertRaises(CliError) as raised:
                     asset_packs.fetch("small", output, refresh=True)
                 self.assertEqual(raised.exception.diagnostic["code"], "archive_missing")

@@ -103,6 +103,50 @@ class MachineCliTest(unittest.TestCase):
         self.assertEqual(legacy.returncode, 0)
         self.assertEqual(legacy.stdout.strip(), hashlib.sha256((self.work / "legacy.pugc").read_bytes()).hexdigest())
 
+    @unittest.skipUnless(shutil.which("blender"), "Blender required")
+    def test_preview_camera_validates_before_loading_assets(self):
+        common = ("blender", "--threads", "2", "preview", "--", "--pugc", "map.pugc", "--out", "view")
+        for invalid in (("--eye-m", "1", "2", "3"), ("--fov-deg", "55"),
+                        ("--target-cm", "100", "200", "300"),
+                        ("--eye-cm", "100", "200", "300", "--target-m", "1", "2", "3"),
+                        ("--eye-cm", "100", "200", "300", "--target-cm", "100", "200", "300"),
+                        ("--size", "1", "144"),
+                        ("--eye-m", "nan", "0", "0", "--target-m", "0", "0", "0"),
+                        ("--eye-m", "1", "2", "3", "--target-m", "1", "2", "3"),
+                        ("--eye-m", "1", "2", "3", "--target-m", "0", "0", "0", "--fov-deg", "179")):
+            with self.subTest(invalid=invalid):
+                self.machine(*common, *invalid, code=64, reason="invalid_arguments")
+        self.assertFalse((self.work / "view.png").exists())
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender required")
+    def test_preview_refuses_input_aliases(self):
+        source = self.work / "map.pugc"
+        source.write_bytes(b"original content")
+        output = self.work / "view.png"
+        os.link(source, output)
+        archive = self.work / "empty.zip"
+        with ZipFile(archive, "w"):
+            pass
+        self.machine("blender", "--threads", "2", "preview", "--", "--pugc", source,
+                     "--meshes", archive, "--out", "view", code=5, reason="file_operation_failed")
+        self.assertEqual(source.read_bytes(), b"original content")
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender required")
+    def test_extract_checks_output_alias_and_rejects_a_scene_without_faces(self):
+        blend = self.work / "empty.blend"
+        source = "import bpy; bpy.ops.wm.read_factory_settings(use_empty=True); "
+        source += f"bpy.ops.wm.save_as_mainfile(filepath={str(blend)!r})"
+        subprocess.run(["blender", "-b", "-t", "2", "--python-exit-code", "1", "--python-expr", source],
+                       env=self.env, check=True, capture_output=True, timeout=90)
+        original = blend.read_bytes()
+        alias = self.work / "alias.npz"
+        os.link(blend, alias)
+        common = ("blender", "--threads", "2", "--blend", blend, "extract", "--")
+        self.machine(*common, "--out", "alias", code=5, reason="file_operation_failed")
+        self.assertEqual(blend.read_bytes(), original)
+        self.machine(*common, "--out", "empty", code=1, reason="source_geometry_empty")
+        self.assertFalse((self.work / "empty.npz").exists())
+
     @unittest.skipUnless(shutil.which("blender") and shutil.which("openssl"), "Blender and OpenSSL required")
     def test_blender_resource_and_usage_statuses(self):
         self.machine("blender", "--blender", "/missing/pugc-blender", "audit", "--",
@@ -158,6 +202,41 @@ class MachineCliTest(unittest.TestCase):
         self.assertEqual(partial["data"]["geometry_check"]["checks"]["cameras"]["missing"], ["Missing camera"])
         self.assertEqual(partial["artifacts"]["source_frames"], [])
         self.assertTrue(Path(partial["artifacts"]["report"]).is_file())
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("openssl") and shutil.which("ffmpeg"),
+                         "Blender, OpenSSL and FFmpeg required")
+    def test_compare_flight_validation_and_publication(self):
+        source = os.getenv("UGC_TEST_SOURCE_NPZ")
+        meshes = os.getenv("UGC_TEST_MESHES")
+        if not source or not meshes:
+            self.skipTest("Set UGC_TEST_SOURCE_NPZ and UGC_TEST_MESHES for comparison")
+        subprocess.run([sys.executable, "-B", ROOT / "examples/ugc_route/prepare.py", self.work],
+                       env=self.env, check=True, capture_output=True)
+        args = ("blender", "--threads", "2", "compare", "--", Path(source).resolve(), "route.pugc",
+                "--project", "route.json", "--meshes", Path(meshes).resolve(), "--samples", "1", "--fps", "1")
+        self.machine(*args, "--out", "frames", "--cameras", "Approach", "--flythrough", "flight.mp4",
+                     code=64, reason="flight_cameras_invalid")
+        self.assertFalse((self.work / "frames").exists())
+        output = self.work / "flight.mp4"
+        success = self.machine(*args, "--out", "frames", "--cameras", "Approach", "Alongside",
+                               "--flythrough", output)
+        original = output.read_bytes()
+        self.assertEqual(original[4:8], b"ftyp")
+        self.assertEqual(success["artifacts"]["flythrough"], str(output))
+        if os.name == "posix":
+            executables = self.work / "bin"
+            executables.mkdir()
+            encoder = executables / "ffmpeg"
+            encoder.write_text("#!/bin/sh\nprintf 'test encoder failure\\n' >&2\nexit 1\n", encoding="utf8")
+            encoder.chmod(0o700)
+            self.env["PATH"] = str(executables) + os.pathsep + self.env["PATH"]
+            failed = self.machine(*args, "--out", "encoder-failure", "--cameras", "Approach", "Alongside",
+                                  "--flythrough", output, code=5, reason="video_encode_failed")
+            self.assertNotIn("flythrough", failed["artifacts"])
+            self.assertTrue(Path(failed["artifacts"]["report"]).is_file())
+            self.assertEqual(len(failed["artifacts"]["result_frames"]), 2)
+            self.assertTrue(all(Path(x).is_file() for x in failed["artifacts"]["result_frames"]))
+            self.assertEqual(output.read_bytes(), original)
 
 
 if __name__ == "__main__":

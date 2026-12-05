@@ -8,7 +8,7 @@ The quick job installs a wheel from the exported tree, checks local links and an
 
 Set up a clean environment with Python 3.11 or 3.12, OpenSSL, and NumPy for tests. Build and install the wheel from the exported tree, then run these commands from a checkout. [Installation](INSTALLATION.md)
 
-The local integration check also needs Blender, Node.js 24, and a directory containing `mod_main_level.glb`, `route-meshes.zip`, `codec/pugc-codec-client.js`, and `codec/aes256-ecb.js`. It checks hashes and builds the source scene and NPZ in Blender. It checks the valid map, the wrong side of Tower from two cameras, an incomplete audit, a corrupted sidecar, and a publication failure. An undetected defect, a skipped required test, or a checkout modification fails the run. [Geometry checks](GEOMETRY_QA.md)
+The local integration check also needs Blender, Node.js 24, FFmpeg with libx264, and a directory containing `mod_main_level.glb`, `route-meshes.zip`, `codec/pugc-codec-client.js`, and `codec/aes256-ecb.js`. It checks hashes and builds the source scene and NPZ in Blender. It checks the valid map, the wrong side of Tower from two cameras, an incomplete audit, a corrupted sidecar, video publication, and a map publication failure. An undetected defect, a skipped required test, or a checkout modification fails the run. [Geometry checks](GEOMETRY_QA.md)
 
 ```sh
 python -B tests/ci_acceptance.py quick --work "$UGC_WORK/ci-quick"

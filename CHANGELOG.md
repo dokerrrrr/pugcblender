@@ -1,5 +1,11 @@
 # PUBG UGC Toolkit changelog
 
+## Unreleased
+
+- Verify and read pugcthreejs schema 2 companion files without rewriting them or changing Blender's schema 1 output.
+- Render repeatable street-level previews from an explicit camera, with the camera settings and map hash in JSON output.
+- Reject conflicting Blender output paths, stage geometry snapshots and videos, and preserve comparison reports if video encoding fails.
+
 ## 1.0.0
 
 This release supports offline map builds and format and geometry validation. Opening and re-saving maps in the target PUBG UGC client is scheduled for the next release. [Issue #18](https://github.com/dokerrrrr/pugcblender/issues/18)
