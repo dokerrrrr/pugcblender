@@ -42,6 +42,10 @@ def args(machine=False):
                    help="Perspective camera position in authoring XYZ metres (requires --target-m)")
     p.add_argument("--target-m", type=float, nargs=3, metavar=("X", "Y", "Z"),
                    help="Perspective camera target in authoring XYZ metres (requires --eye-m)")
+    p.add_argument("--eye-cm", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                   help="Perspective camera position in game XYZ centimetres (requires --target-cm)")
+    p.add_argument("--target-cm", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                   help="Perspective camera target in game XYZ centimetres (requires --eye-cm)")
     p.add_argument("--fov-deg", type=float,
                    help="Horizontal FOV for a perspective camera (default: 60)")
     p.add_argument("--size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"), default=(1250, 880),
@@ -54,20 +58,26 @@ def args(machine=False):
         p.error("--samples must be positive")
     if not all(4 <= n <= 16384 for n in options.size):
         p.error("--size requires dimensions from 4 to 16384 pixels")
-    if (options.eye_m is None) != (options.target_m is None):
-        p.error("--eye-m and --target-m must be supplied together")
-    if options.eye_m is not None:
-        if not all(isfinite(n) and abs(n) <= 1e9 for n in (*options.eye_m, *options.target_m)):
-            p.error("--eye-m and --target-m must contain finite coordinates within ±1e9 metres")
-        distance = dist(options.eye_m, options.target_m)
-        if not isfinite(distance) or distance < 1e-5:
-            p.error("--eye-m and --target-m must be distinct")
+    native = options.eye_cm is not None or options.target_cm is not None
+    if native and (options.eye_m is not None or options.target_m is not None):
+        p.error("Use one coordinate system for the camera position and target")
+    eye, target, unit, units_per_metre = (
+        (options.eye_cm, options.target_cm, "cm", 100) if native
+        else (options.eye_m, options.target_m, "m", 1)
+    )
+    if (eye is None) != (target is None):
+        p.error(f"--eye-{unit} and --target-{unit} must be supplied together")
+    if eye is not None:
+        if not all(isfinite(n) and abs(n) <= 1e9 * units_per_metre for n in (*eye, *target)):
+            p.error(f"--eye-{unit} and --target-{unit} must contain finite coordinates within ±1e9 metres")
+        if dist(eye, target) < 1e-5 * units_per_metre:
+            p.error(f"--eye-{unit} and --target-{unit} must be distinct")
         fov = 60 if options.fov_deg is None else options.fov_deg
         if not 1 <= fov <= 170:
             p.error("--fov-deg must be between 1 and 170 degrees")
         options.fov_deg = fov
     elif options.fov_deg is not None:
-        p.error("--fov-deg requires --eye-m and --target-m")
+        p.error("--fov-deg requires a camera position and target")
     cli.archive_argument(options, p, "--meshes")
     if options.mode == "textured":
         cli.archive_argument(options, p, "--textures")
@@ -134,9 +144,12 @@ def render_preview(a, parser, machine, materials):
 
     origin_x_cm = receipt["origin_x_cm"]
     datum_x = 2 * origin_x_cm / 100
+    eye, target = a.eye_m, a.target_m
+    if a.eye_cm is not None:
+        eye, target = ([datum_x - x / 100, y / 100, z / 100] for x, y, z in (a.eye_cm, a.target_cm))
     x0, y0, x1, y1 = ISLAND_BOUNDS_M
     island_bounds = [(datum_x - x1, y0, WATER_Z_M), (datum_x - x0, y1, ISLAND_Z_RANGE_M[1])]
-    frame = "custom" if a.eye_m is not None else a.frame if objects else "island"
+    frame = "custom" if eye is not None else a.frame if objects else "island"
     bounds = []
     if frame in ("objects", "all"):
         bpy.context.view_layer.update()
@@ -168,9 +181,10 @@ def render_preview(a, parser, machine, materials):
         cam.data.type = "PERSP"
         cam.data.sensor_fit = "HORIZONTAL"
         cam.data.angle = radians(a.fov_deg)
-        cam.location = a.eye_m
-        cam.rotation_euler = (Vector(a.target_m) - cam.location).to_track_quat("-Z", "Y").to_euler()
-        cam.data.clip_start, cam.data.clip_end = .05, max(10000, 2 * dist(a.eye_m, a.target_m))
+        cam.location = eye
+        direction = Vector(tuple(aim - start for start, aim in zip(eye, target)))
+        cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        cam.data.clip_start, cam.data.clip_end = .05, max(10000, 2 * dist(eye, target))
     else:
         cam.data.type = "ORTHO"
         cam.matrix_world, cam.data.ortho_scale, cam.data.clip_end = overview_camera(bounds, a.view, aspect)
@@ -185,7 +199,9 @@ def render_preview(a, parser, machine, materials):
             artifacts["blend"] = bpy.data.filepath
         camera = {"projection": cam.data.type, "resolution": list(a.size)}
         if frame == "custom":
-            camera.update(eye_m=a.eye_m, target_m=a.target_m, fov_deg=a.fov_deg)
+            camera.update(eye_m=eye, target_m=target, fov_deg=a.fov_deg)
+            if a.eye_cm is not None:
+                camera.update(eye_cm=a.eye_cm, target_cm=a.target_cm)
         else:
             camera["view"] = a.view
         data = {"objects": len(objects), "object_ids": ids, "frame": frame, "camera": camera,

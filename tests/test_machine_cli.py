@@ -107,6 +107,9 @@ class MachineCliTest(unittest.TestCase):
     def test_preview_camera_validates_before_loading_assets(self):
         common = ("blender", "--threads", "2", "preview", "--", "--pugc", "map.pugc", "--out", "view")
         for invalid in (("--eye-m", "1", "2", "3"), ("--fov-deg", "55"),
+                        ("--target-cm", "100", "200", "300"),
+                        ("--eye-cm", "100", "200", "300", "--target-m", "1", "2", "3"),
+                        ("--eye-cm", "100", "200", "300", "--target-cm", "100", "200", "300"),
                         ("--size", "1", "144"),
                         ("--eye-m", "nan", "0", "0", "--target-m", "0", "0", "0"),
                         ("--eye-m", "1", "2", "3", "--target-m", "1", "2", "3"),

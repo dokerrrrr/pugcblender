@@ -194,6 +194,15 @@ def integration_cli(work):
             or any(not Path(frame).is_file() for key in ("source_frames", "result_frames")
                    for frame in direct["artifacts"][key])):
         raise ValueError("Direct Blender comparison did not render the matching source cameras")
+    preview = machine(work, "native-preview", "blender", "--threads", "2", "preview", "--", "--pugc",
+                      "route.pugc", "--meshes", mesh, "--eye-cm", "51500", "48500", "1229", "--target-cm",
+                      "51500", "51000", "1229", "--size", "192", "108", "--out", "native-preview.png")
+    camera = preview["data"]["camera"]
+    if (camera["projection"] != "PERSP" or camera["eye_m"] != [485, 485, 12.29]
+            or camera["target_m"] != [485, 510, 12.29] or camera["eye_cm"] != [51500, 48500, 1229]
+            or camera["target_cm"] != [51500, 51000, 1229]
+            or not Path(preview["artifacts"]["preview"]).is_file()):
+        raise ValueError(f"Unexpected native preview camera: {camera}")
     partial = work / "incomplete-meshes.zip"
     with ZipFile(mesh) as source, ZipFile(partial, "w") as archive:
         for name in source.namelist():
