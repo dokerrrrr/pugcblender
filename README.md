@@ -50,6 +50,8 @@ Each v3 map derives its key from the length and checksum of its payload. The bui
 
 Validation warns when positive scales fall outside the authoring profile. `pugc validate map.pugc --strict-scale` treats those limits as errors.
 
+Validation and build enforce 1,100 devices per map and a combined limit of 100 actions across all outgoing triggers of each device instance.
+
 ### Edit an imported map
 
 This example rotates the Gate assembly from the first map and writes a copy. For your own map, substitute its path, assembly name, and rotation center. Use `pugc edit` for individual or batch changes by instance ID. [Batch editing](docs/BATCH_EDIT.md)
