@@ -4,7 +4,7 @@ Use this guide when changing Toolkit code, formats, assets, or the release proce
 
 ## Checks and releases
 
-Run checks from the checkout with the Toolkit installed. `quick` checks documentation, runs the README examples, and verifies hashes of the resulting map-and-sidecar pairs. Run `integration` locally with Blender, FFmpeg, and verified assets. Set `PUGC_ASSET_DIR` to the local asset directory. Keep verification outputs outside the checkout. [Install from source](INSTALLATION.md#build-the-wheel-and-sdist) · [CI checks](CI.md)
+Run checks from the checkout with the Toolkit installed. `quick` checks documentation, runs the README examples, and verifies hashes of the resulting map-and-sidecar pairs. Run `integration` locally with Blender, FFmpeg, and verified assets. Set `PUGCBLENDER_ASSET_DIR` to the local asset directory. Keep verification outputs outside the checkout. [Install from source](INSTALLATION.md#build-the-wheel-and-sdist) · [CI checks](CI.md)
 
 ```sh
 python -B tests/ci_acceptance.py quick --work "$UGC_WORK/ci-quick"
@@ -23,11 +23,11 @@ The neutral v3 template contains `name`, `dataVersion`, `buildVersion`, `objects
 
 The published editor loads `cache/mod_main_level.glb` and adds it with its original transforms. `prepareBakedLevelScene` enables double-sided materials. The published GLB has 17 nodes, including eight terrain pieces and nine rock instances. The geometry includes the seabed. GLB coordinates in meters map to (game X, game Z, game Y). The full model spans 0–1,020 m on X/Y and approximately −204.19 to 17.31 m on Z. [Scene loader](https://plzdntkilmeh.github.io/pugc-editor/scene-editor.js) · [GLB processing](https://plzdntkilmeh.github.io/pugc-editor/scene-editor/terrain-utils.js)
 
-The original GLB and the copy in `pugcthreejs` share SHA-256 `e72dbad55c8c1499ad899b9e50707a0c657952c60024b94a21043fd15d7540dd`. [Pinned download source](https://github.com/dokerrrrr/pugcthreejs/blob/2af44de0fbabe8e93cc14dbb8545f2f899ad8c38/assets/mod_main_level.glb)
+The original GLB and the copy in this repository share SHA-256 `e72dbad55c8c1499ad899b9e50707a0c657952c60024b94a21043fd15d7540dd`. [Starting island](../assets/mod_main_level.glb)
 
 The web editor adds a world grid, `THREE.GridHelper(4000, 400, …)`, directly to the scene. In Three.js r168, grid vertices lie on Y = 0, and `ue4PosToThree` maps game Z to Y height. The grid sits at game Z = 0 m. The Toolkit uses it as the fixed water level. Reports record `water_z_m = 0` and `water_z_source = scene_editor_grid`. [Scene grid code](https://plzdntkilmeh.github.io/pugc-editor/scene-editor.js) · [GridHelper vertices](https://github.com/mrdoob/three.js/blob/r168/src/helpers/GridHelper.js#L22-L23) · [Axis transform](https://github.com/PlzDntKilMeh/pugc-editor/blob/3bd69a10c3ad9ebe8f9aa44964a36784b7bce29b/scene-editor/coords.js#L30-L32)
 
-The Toolkit checks the size and hash of the local GLB from `--base-level`, `PUGC_ASSET_DIR`, or an existing cache at `$XDG_CACHE_HOME/pugc-toolkit` or `~/.cache/pugc-toolkit`. Blender imports the GLB into XYZ. The Toolkit converts it into game or authoring coordinates and uses the same space for water. [Source and settings](../pugc_toolkit/base_level.py) · [Blender transform](../pugc_toolkit/blender_base_level.py)
+The Toolkit checks the size and hash of the local GLB from `--base-level`, `PUGCBLENDER_ASSET_DIR`, or an existing cache at `$XDG_CACHE_HOME/pugcblender` or `~/.cache/pugcblender`. Blender imports the GLB into XYZ. The Toolkit converts it into game or authoring coordinates and uses the same space for water. [Source and settings](../pugc_toolkit/base_level.py) · [Blender transform](../pugc_toolkit/blender_base_level.py)
 
 ## Cross-check with Node.js
 
