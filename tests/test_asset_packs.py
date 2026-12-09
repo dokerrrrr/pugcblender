@@ -194,6 +194,8 @@ class AssetPacksTest(unittest.TestCase):
             result = json.loads(stdout.getvalue())
             self.assertEqual(set(result["artifacts"]), {"meshes", "textures", "island"})
             self.assertEqual(request.call_count, 3)
+            island_url = next(call.args[0] for call in request.call_args_list if call.args[0].endswith(".glb"))
+            self.assertTrue(island_url.startswith("https://media.githubusercontent.com/media/dokerrrrr/pugcthreejs/"))
             self.assertEqual(island.read_bytes(), payloads["island"])
 
             request.reset_mock()

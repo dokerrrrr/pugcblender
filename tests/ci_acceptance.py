@@ -13,14 +13,15 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-CODEC_FILES = {
-    "pugc-codec-client.js": "634e08caf8409b18493888b0c8e54c546aa47755bc54ddea61789cc0d1525399",
-    "aes256-ecb.js": "eab01dd0019468387e1c6eea60912a353114a4bb0d64a2bef2e97ad89657538d",
+CODEC_VECTORS = ROOT / "tests/fixtures/pugc_v3_vectors.json"
+EXTERNAL_CODEC_TESTS = {
+    "test_codec_and_mesh.CodecTest.test_node_reads_and_rewrites_empty_and_single_object_maps",
+    "test_pugc_container.NodeContainerTest.test_python_node_python_round_trip",
+    "test_pugc_container.NodeContainerTest.test_node_encodes_game_coordinates_that_python_reads_verbatim",
 }
 MESH_SHA256 = "d9c28d2dd01faa2fc809815635e37019efcf0d8179994b1db6381254e754c5b5"
 OPTIONAL = {
     "test_blender_extract.BlenderExtraction.test_evaluated_geometry",
-    "test_codec_and_mesh.CodecTest.test_node_reads_and_rewrites_empty_and_single_object_maps",
     "test_codec_and_mesh.MeshTest.test_full_mesh_after_sample_and_material_sections",
     "test_machine_cli.MachineCliTest.test_blender_resource_and_usage_statuses",
     "test_machine_cli.MachineCliTest.test_blender_finding_has_exit_two_and_preserves_artifacts",
@@ -28,8 +29,6 @@ OPTIONAL = {
     "test_machine_cli.MachineCliTest.test_extract_checks_output_alias_and_rejects_a_scene_without_faces",
     "test_machine_cli.MachineCliTest.test_preview_camera_validates_before_loading_assets",
     "test_machine_cli.MachineCliTest.test_preview_refuses_input_aliases",
-    "test_pugc_container.NodeContainerTest.test_python_node_python_round_trip",
-    "test_pugc_container.NodeContainerTest.test_node_encodes_game_coordinates_that_python_reads_verbatim",
     "test_route_audit.RouteAuditTest.test_directed_join_measures_step_and_overlapping_surfaces",
     "test_route_audit.RouteAuditTest.test_one_hidden_tire_and_two_supports",
     "test_ugc_project.ProjectTest.test_real_gate_uses_renderable_meshes",
@@ -86,14 +85,21 @@ def unit_tests(work, *, strict):
         else:
             discovered.add(test.id())
     if strict:
-        expected = OPTIONAL | {"test_ugc_storage.PublicationTest.test_ordinary_failure_restores_all_outputs"}
+        expected = OPTIONAL | EXTERNAL_CODEC_TESTS | {
+            "test_pugc_container.ContainerTest.test_decodes_reference_containers_without_the_browser_codec",
+            "test_ugc_storage.PublicationTest.test_ordinary_failure_restores_all_outputs",
+        }
         if expected - discovered:
             raise ValueError(f"Required tests were not discovered: {sorted(expected - discovered)}")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     skipped = {test.id(): reason for test, reason in result.skipped}
     write_json(work / "unittest.json", {"tests_run": result.testsRun, "skipped": skipped,
                                         "failures": len(result.failures), "errors": len(result.errors)})
-    if not result.wasSuccessful() or not result.testsRun or (skipped if strict else skipped.keys() - OPTIONAL):
+    if strict:
+        allowed_skips = set() if os.getenv("UGC_TEST_JS_CODEC") else EXTERNAL_CODEC_TESTS
+    else:
+        allowed_skips = OPTIONAL | EXTERNAL_CODEC_TESTS
+    if not result.wasSuccessful() or not result.testsRun or skipped.keys() - allowed_skips:
         raise ValueError("Unit tests failed or skipped a required test")
 
 
@@ -133,13 +139,11 @@ def readme_workflows(work):
 
 
 def prepare_integration(work):
-    from pugc_toolkit.resources import ASSET_DIR
-
-    for tool in ("blender", "node", "openssl", "ffmpeg"):
+    for tool in ("blender", "openssl", "ffmpeg"):
         if shutil.which(tool) is None:
             raise ValueError(f"Required integration executable is missing: {tool}")
     versions = {"python": sys.version, "commit": git("rev-parse", "HEAD")}
-    for tool, flag in (("blender", "--version"), ("node", "--version"), ("openssl", "version"),
+    for tool, flag in (("blender", "--version"), ("openssl", "version"),
                        ("ffmpeg", "-version")):
         versions[tool] = run(tool, flag, capture_output=True, text=True).stdout.splitlines()[0]
     write_json(work / "versions.json", versions)
@@ -147,15 +151,6 @@ def prepare_integration(work):
     machine(work, "prepare-meshes", "fetch-pack", "small", "--offline", "--out", mesh)
     if digest(mesh) != MESH_SHA256:
         raise ValueError("The pinned nine-mesh ZIP changed")
-    codec = work / "codec"
-    codec.mkdir(exist_ok=True)
-    for name, expected in CODEC_FILES.items():
-        path = codec / name
-        if not path.is_file() or digest(path) != expected:
-            supplied = ASSET_DIR / "codec" / name
-            if not supplied.is_file() or digest(supplied) != expected:
-                raise ValueError(f"Missing or invalid codec fixture: {supplied}")
-            shutil.copyfile(supplied, path)
     with (work / "blender-source.log").open("w", encoding="utf-8") as log:
         run("blender", "-b", "-t", "2", "--python-exit-code", "1", "--python",
             ROOT / "examples/ugc_route/create_source.py", "--", work / "source.blend",
@@ -163,11 +158,12 @@ def prepare_integration(work):
     machine(work, "extract", "blender", "--blend", work / "source.blend", "--threads", "2", "extract",
             "--", "--out", source)
     run(sys.executable, "-B", ROOT / "examples/ugc_route/prepare.py", work, cwd=work)
-    os.environ.update(UGC_TEST_MESHES=str(mesh), UGC_TEST_SOURCE_NPZ=str(source),
-                      UGC_TEST_JS_CODEC=str(codec / "pugc-codec-client.js"))
-    tracked = [mesh, source, work / "source.blend", *(codec / name for name in CODEC_FILES),
+    os.environ.update(UGC_TEST_MESHES=str(mesh), UGC_TEST_SOURCE_NPZ=str(source))
+    tracked = [mesh, source, work / "source.blend",
                *(work / name for name in ("route.pugc", "wrong-tower.pugc", "overpass.pugc"))]
-    write_json(work / "inputs.json", {str(path.relative_to(work)): digest(path) for path in tracked})
+    checksums = {str(path.relative_to(work)): digest(path) for path in tracked}
+    checksums[str(CODEC_VECTORS.relative_to(ROOT))] = digest(CODEC_VECTORS)
+    write_json(work / "inputs.json", checksums)
 
 
 def integration_cli(work):
