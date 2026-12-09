@@ -15,7 +15,7 @@ pugc fetch-pack full
 pugc --json doctor --mode full
 ```
 
-The first setup downloads about 700 MB from public, pinned sources. It works from the installed toolkit without a checkout or Git LFS. The command checks SHA-256, the ZIP contents, and the size of the island, then installs each file atomically. Retrying reuses the verified files and retrieves the missing or damaged ones. Add `--offline` to use local copies only or `--refresh` to restage the files and check them again. A failed refresh preserves the existing file.
+The first setup downloads about 700 MB from pinned revisions. The ZIPs come from this repository and the starting island comes from the copy in `dokerrrrr/pugcthreejs`. It works from the installed toolkit without a checkout or Git LFS. The command checks SHA-256, the ZIP contents, and the size of the island, then installs each file atomically. Retrying reuses the verified files and retrieves the missing or damaged ones. Add `--offline` to use local copies only or `--refresh` to restage the files and check them again. A failed refresh preserves the existing file.
 
 The default location is `$XDG_CACHE_HOME/pugc-toolkit` or `~/.cache/pugc-toolkit`. Set `PUGC_ASSET_DIR` to share a different directory across commands. `fetch-pack full --cache-dir DIR` and `doctor --mode full --cache-dir DIR` select a directory for a single invocation. For individual files, `--meshes`, `--textures`, and `--base-level` override the default paths where supported.
 
