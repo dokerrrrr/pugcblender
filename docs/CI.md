@@ -12,7 +12,7 @@ The local integration check also needs Blender, FFmpeg with libx264, and a verif
 
 ```sh
 python -B tests/ci_acceptance.py quick --work "$UGC_WORK/ci-quick"
-export PUGC_ASSET_DIR=/path/to/local-fixtures
+export PUGCBLENDER_ASSET_DIR=/path/to/local-fixtures
 python -B tests/ci_acceptance.py integration --work "$UGC_WORK/ci-integration"
 ```
 

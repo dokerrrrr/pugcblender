@@ -5,13 +5,12 @@ from pathlib import Path
 from . import cli_protocol as cli
 from .resources import USER_CACHE, asset_candidates
 
-# The editor URL identifies the original scene in reports. The asset is mirrored in pugcthreejs.
+# The editor URL identifies the original scene in reports. The verified asset lives in this repository.
 SCENE_EDITOR_URL = "https://plzdntkilmeh.github.io/pugc-editor/scene-editor.html"
 ISLAND_NAME = "mod_main_level.glb"
 LEGACY_ISLAND_CACHE_NAME = "mod_main_level-3bd69a10.glb"
-ISLAND_ASSET_REVISION = "2af44de0fbabe8e93cc14dbb8545f2f899ad8c38"
 ISLAND_URL = (
-    f"https://media.githubusercontent.com/media/dokerrrrr/pugcthreejs/{ISLAND_ASSET_REVISION}/assets/{ISLAND_NAME}"
+    f"https://media.githubusercontent.com/media/dokerrrrr/pugcblender/main/assets/{ISLAND_NAME}"
 )
 ISLAND_SHA256 = "e72dbad55c8c1499ad899b9e50707a0c657952c60024b94a21043fd15d7540dd"
 ISLAND_SIZE = 11_579_416

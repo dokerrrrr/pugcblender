@@ -5,9 +5,10 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parent
 ROOT = PACKAGE_ROOT if (PACKAGE_ROOT / "catalog").is_dir() else PACKAGE_ROOT.parent
 CATALOG = ROOT / "catalog"
-ASSET_DIR = Path(os.getenv("PUGC_ASSET_DIR") or ROOT / "assets").expanduser().resolve()
-USER_CACHE = (Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "pugc-toolkit").expanduser().resolve()
-ASSET_CACHE = ASSET_DIR if os.getenv("PUGC_ASSET_DIR") else USER_CACHE
+_ASSET_OVERRIDE = os.getenv("PUGCBLENDER_ASSET_DIR") or os.getenv("PUGC_ASSET_DIR")
+ASSET_DIR = Path(_ASSET_OVERRIDE or ROOT / "assets").expanduser().resolve()
+USER_CACHE = (Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "pugcblender").expanduser().resolve()
+ASSET_CACHE = ASSET_DIR if _ASSET_OVERRIDE else USER_CACHE
 
 
 def asset_candidates(name):
