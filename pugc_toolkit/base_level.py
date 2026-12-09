@@ -9,8 +9,9 @@ from .resources import USER_CACHE, asset_candidates
 SCENE_EDITOR_URL = "https://plzdntkilmeh.github.io/pugc-editor/scene-editor.html"
 ISLAND_NAME = "mod_main_level.glb"
 LEGACY_ISLAND_CACHE_NAME = "mod_main_level-3bd69a10.glb"
+ISLAND_ASSET_REVISION = "ccf32c3cb942de4db52efe51c4410f9180faa760"
 ISLAND_URL = (
-    f"https://media.githubusercontent.com/media/dokerrrrr/pugcblender/main/assets/{ISLAND_NAME}"
+    f"https://media.githubusercontent.com/media/dokerrrrr/pugcblender/{ISLAND_ASSET_REVISION}/assets/{ISLAND_NAME}"
 )
 ISLAND_SHA256 = "e72dbad55c8c1499ad899b9e50707a0c657952c60024b94a21043fd15d7540dd"
 ISLAND_SIZE = 11_579_416
