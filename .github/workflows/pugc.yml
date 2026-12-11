@@ -57,9 +57,11 @@ jobs:
       - name: Install Blender
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends blender
+          sudo apt-get install -y --no-install-recommends blender python3-numpy
       - name: Check native aliases and alpha cutouts
-        run: blender -b --python-exit-code 1 --python tests/blender_material_acceptance.py
+        env:
+          PYTHONPATH: /usr/lib/python3/dist-packages
+        run: blender -b --python-use-system-env --python-exit-code 1 --python tests/blender_material_acceptance.py
 
   package-candidate:
     name: Wheel and sdist acceptance
