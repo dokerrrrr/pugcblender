@@ -18,6 +18,19 @@ pugc blender preview -- --pugc "$UGC_WORK/map.pugc" --out "$UGC_WORK/preview.png
 
 The preview frames placed objects by default. `--frame island` shows the island, and `--frame all` includes both the island and the placements. A map without objects shows the island. `--view top` shows the view from above. Add `--mode textured` to apply available native textures. `--save-blend PATH` saves the scene in authoring meters and packs the textures used in a textured preview.
 
+Textured preview uses the native pugc-editor alias and render-flag indices from
+the full asset pack's source revision. You can also pass a selective
+`fetch-assets` bundle through `--meshes`. Saved scenes preserve cutouts
+from embedded alpha or registered mask images. The JSON response reports
+geometry and material coverage for the saved PNG and identifies unresolved
+textures and masks. Preview and comparison return code 4 for incomplete
+materials and retain available frames.
+
+`--bindings` accepts a flat mapping from exact material paths to ZIP entries.
+A schema 1 file can set `models` by object ID and give a binding a
+`texture`, `alpha_mask`, `alpha_test`, and `reviewed` flag. The editor
+aliases, user overrides, and heuristic matches have distinct evidence fields.
+
 For a street-level check, provide an explicit eye and target in **authoring XYZ metres**. Use a known walkable surface height plus about 1.65 m for the eye Z. The example uses a surface at Z = 10.64 m; substitute the actual surface height for your map.
 
 ```sh

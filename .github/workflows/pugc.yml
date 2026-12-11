@@ -47,6 +47,22 @@ jobs:
           path: ${{ runner.temp }}/pugc-quick
           retention-days: 7
 
+  blender-materials:
+    name: Blender material acceptance
+    runs-on: ubuntu-24.04
+    env:
+      GIT_LFS_SKIP_SMUDGE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends blender python3-numpy
+      - name: Check native aliases and alpha cutouts
+        env:
+          PYTHONPATH: /usr/lib/python3/dist-packages
+        run: blender -b --python-use-system-env --python-exit-code 1 --python tests/blender_material_acceptance.py
+
   package-candidate:
     name: Wheel and sdist acceptance
     runs-on: ubuntu-24.04

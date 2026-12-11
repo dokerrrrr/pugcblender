@@ -32,6 +32,8 @@ include-package-data = false
     "pugc_v3_empty.json",
     "texture_id_index.json",
     "texture_material_candidates.json",
+    "_material_render_flags.json.gz",
+    "_material_texture_aliases.json.gz",
 ]
 
 [tool.setuptools.dynamic]
