@@ -3,11 +3,11 @@ blender -b --python blender_preview_pugc.py -- --pugc map.pugc --meshes ugc_mesh
 Use --save-blend filename.blend to save reviewed scene separately (not in this kit).
 """
 import argparse
+from contextlib import ExitStack
 from math import dist, isfinite, radians
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 import bpy
 from mathutils import Vector
@@ -20,8 +20,9 @@ from .base_level import (
 )
 from .blender_base_level import add_base_level
 from .blender_render import GameMaterials, configure_cycles, mesh, overview_camera
+from .materials import BINDING_POLICIES, fallback_textures, open_asset_archives
 from .mesh_library import MeshLibrary
-from .resources import MESHES, TEXTURES
+from .resources import MESHES
 from .ugc_project import read_with_receipt
 from .ugc_storage import lock_outputs, output_paths
 
@@ -33,8 +34,9 @@ def args(machine=False):
     p.add_argument('--out',required=True);p.add_argument('--save-blend',default=None)
     p.add_argument('--view',choices=['iso','top','side'],default='iso')
     p.add_argument("--mode", choices=("geometry", "textured"), default="geometry")
-    p.add_argument("--textures", type=Path, default=TEXTURES, help="Native texture ZIP for textured mode")
+    p.add_argument("--textures", type=Path, help="Native texture ZIP for textured mode")
     p.add_argument("--bindings", type=Path, help="Confirmed material-path → ZIP-entry JSON")
+    p.add_argument("--binding-policy", choices=BINDING_POLICIES, default="best-effort")
     p.add_argument("--samples", type=int, default=18, help="Cycles sample count in textured mode")
     p.add_argument("--frame", choices=("objects", "island", "all"), default="objects",
                    help="Frame the placed objects, the island, or both (default: %(default)s)")
@@ -79,7 +81,7 @@ def args(machine=False):
     elif options.fov_deg is not None:
         p.error("--fov-deg requires a camera position and target")
     cli.archive_argument(options, p, "--meshes")
-    if options.mode == "textured":
+    if options.mode == "textured" and options.textures:
         cli.archive_argument(options, p, "--textures")
     return options, p
 
@@ -96,8 +98,9 @@ def main(*, machine=False):
         requested.append(blend)
     receipt = a.receipt if a.receipt is not None else str(a.pugc) + ".json"
     base_inputs = (a.base_level,) if a.base_level is not None else base_level_candidates()
+    fallback = fallback_textures(a.textures) if a.mode == "textured" else None
     checked = output_paths(requested, inputs=(a.pugc, receipt, a.meshes,
-                           a.textures if a.mode == "textured" else None, a.bindings,
+                           a.textures if a.mode == "textured" else None, fallback, a.bindings,
                            bpy.data.filepath or None, *base_inputs))
     a.out = str(checked[0])
     if a.save_blend:
@@ -105,8 +108,11 @@ def main(*, machine=False):
     with lock_outputs(checked):
         if a.mode == "geometry":
             return render_preview(a, parser, machine, None)
-        with ZipFile(a.textures) as archive, TemporaryDirectory() as directory:
-            materials = GameMaterials(archive, a.bindings, Path(directory), pack_images=bool(a.save_blend))
+        with ExitStack() as stack:
+            sources = open_asset_archives(stack, a.textures, a.meshes, fallback)
+            directory = stack.enter_context(TemporaryDirectory())
+            materials = GameMaterials(sources[0], a.bindings, Path(directory), pack_images=bool(a.save_blend),
+                                      mesh_archive=sources[1] if len(sources) > 1 else None, policy=a.binding_policy)
             return render_preview(a, parser, machine, materials)
 
 
@@ -206,8 +212,12 @@ def render_preview(a, parser, machine, materials):
             camera["view"] = a.view
         data = {"objects": len(objects), "object_ids": ids, "frame": frame, "camera": camera,
                 "pugc_sha256": receipt["pugc_sha256"], "environment": environment_metadata()}
+        data["geometry_coverage"] = "complete"
         if materials:
-            data.update(material_coverage=materials.coverage(), result_materials=materials.rows)
+            bindings, diagnostics = materials.report(ids)
+            data.update(material_coverage=materials.coverage(), result_materials=materials.rows, bindings=bindings)
+            return cli.response(data, artifacts=artifacts, diagnostics=diagnostics,
+                                exit_code=cli.RESOURCE if materials.diagnostics else 0)
         return cli.response(data, artifacts=artifacts)
     print(f'QA OK: {len(objects)} objects, IDs {ids}, file {a.out}')
     if materials:

@@ -358,6 +358,8 @@ def main(*, machine=False):
         if game_materials:
             report["result_materials"] = game_materials.rows
             report["material_coverage"] = game_materials.coverage()
+            report["bindings"], report["material_diagnostics"] = game_materials.report(
+                [entry["objectId"] for entry in data["objects"]])
         for key in keys:
             if key not in selected:
                 continue
@@ -441,6 +443,9 @@ def main(*, machine=False):
         )
         diagnostics.extend(coverage.partial_diagnostics(report["geometry_check"], report_path))
         code = coverage.completion(report["geometry_check"])
+        diagnostics.extend(report.get("material_diagnostics", []))
+        if report.get("material_coverage", {}).get("state") == "partial":
+            code = cli.RESOURCE
         if flight_error:
             diagnostics.extend(flight_error["diagnostics"])
             code = flight_error["exit_code"]

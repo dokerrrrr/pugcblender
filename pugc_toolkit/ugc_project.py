@@ -500,9 +500,9 @@ def _parser(prog, machine):
     card.add_argument("objectId", type=int)
     card.add_argument("--obj", help="Export a complete mesh for 3D inspection")
     card.add_argument("--thumbnail", help="Save the catalog's candidate thumbnail")
-    card.add_argument("--textures", default=TEXTURES)
     for sub in (search, card):
         sub.add_argument("--meshes", help="Optional geometry ZIP for exact dimensions")
+        sub.add_argument("--textures", type=Path, help="Optional ZIP for texture availability")
         sub.add_argument("--profile", default=PROFILE)
         sub.add_argument("--bindings", type=Path, help="JSON with confirmed material paths and their ZIP entries")
 
@@ -592,8 +592,10 @@ def _run(args, parser, commands):
     if command in {"doctor", "fetch-pack"}:
         return asset_packs.run(args, sub)
     if command in {"search", "asset"}:
-        from contextlib import nullcontext
+        from contextlib import ExitStack, nullcontext
         from zipfile import ZipFile
+        from .materials import (MaterialBindings, fallback_textures, open_asset_archives,
+                                read_bindings, unmatched_binding_diagnostics)
 
         if command == "search":
             if args.limit < 1:
@@ -607,12 +609,11 @@ def _run(args, parser, commands):
         profiles = profile["objects"]
         index = load_json(CATALOG / "texture_id_index.json")
         materials = load_json(CATALOG / "texture_material_candidates.json")
-        bindings = load_json(args.bindings) if args.bindings is not None else {}
-        if not isinstance(bindings, dict) or not all(isinstance(value, str) and value for value in bindings.values()):
-            sub.error("--bindings requires a JSON object mapping material paths to nonempty ZIP entry paths")
-        card_options = {"profile": profile, "materials": materials, "bindings": bindings}
+        bindings = read_bindings(args.bindings)
         archive = args.meshes or (MESHES if command == "asset" and args.obj else None)
-        if command == "asset" and args.thumbnail:
+        if command == "asset" and args.thumbnail and args.textures is None:
+            args.textures = TEXTURES
+        if args.textures:
             cli.archive_argument(args, parser, "--textures")
         library_context = nullcontext()
         if archive:
@@ -629,12 +630,15 @@ def _run(args, parser, commands):
                                        "Install the toolkit with the [geometry] extra.") from exc
                 parser.error(message)
             library_context = MeshLibrary(archive, authoring=True)
-        with library_context as library:
+        with library_context as library, ExitStack() as stack:
+            diagnostics = []
+            sources = open_asset_archives(stack, args.textures, archive, fallback_textures(args.textures))
+            resolver = MaterialBindings(sources, materials, bindings, diagnostics)
+            card_options = {"profile": profile, "resolver": resolver}
             if command == "search":
                 search = search_catalog(args.purpose, args.dimensions, args.limit, profiles, index, library,
                                         tolerance=args.tolerance, **card_options)
                 result = search["results"]
-                diagnostics = []
                 if search["query_status"] == "unsupported_term":
                     categories = ", ".join(sorted({entry["category"] for entry in profiles.values()
                                                    if entry.get("category")}))
@@ -645,6 +649,9 @@ def _run(args, parser, commands):
                     ))
                 if args.json:
                     search["catalog_coverage"] = coverage(profiles, index, materials, library)
+                    if bindings:
+                        search["bindings"] = resolver.binding_report([row["objectId"] for row in result])
+                        diagnostics.extend(unmatched_binding_diagnostics(search["bindings"]))
                     return cli.response(search, diagnostics=diagnostics)
                 for item in diagnostics:
                     print(item["message"], item["action"], file=sys.stderr)
@@ -654,6 +661,9 @@ def _run(args, parser, commands):
                                        "Use pugc search to select a catalog ID.",
                                        field="objectId", object_id=args.objectId)
                 result = asset_card(args.objectId, profiles, index, library, **card_options)
+                if bindings:
+                    result["bindings"] = resolver.binding_report([args.objectId])
+                    diagnostics.extend(unmatched_binding_diagnostics(result["bindings"]))
                 artifacts = {}
                 if args.obj:
                     if args.json and args.objectId not in library.ids:
@@ -683,7 +693,7 @@ def _run(args, parser, commands):
                         return cli.from_error(exc, path=args.textures, artifacts=artifacts)
                     artifacts["thumbnail"] = args.thumbnail
         if args.json:
-            return cli.response(result, artifacts=artifacts)
+            return cli.response(result, artifacts=artifacts, diagnostics=diagnostics)
         print(json.dumps(result, indent=2))
         return
     if command == "init":

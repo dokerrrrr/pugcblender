@@ -40,7 +40,7 @@ def _materials(names, candidates, bindings):
 
 
 def asset_card(object_id, profiles, index, library=None, *, profile=None, materials=None, bindings=None,
-               geometry=None):
+               geometry=None, resolver=None):
     oid = str(object_id)
     if oid not in profiles and oid not in index:
         raise KeyError(f"Unknown asset {oid}")
@@ -49,6 +49,10 @@ def asset_card(object_id, profiles, index, library=None, *, profile=None, materi
     candidates = {row["source_material"]: row for row in (materials or {}).get(oid, [])}
     dimensions, dimensions_source, names = geometry if geometry is not None else _geometry(object_id, mesh, library)
     official_thumbnail = card.get("thumbnail")
+    rows = resolver.rows(object_id, names) if resolver else _materials(names, candidates, bindings or {})
+    if resolver:
+        for row in rows:
+            row["texture_available"] = resolver.exists(row["texture"]) if resolver.archives else None
     return {
         **card, "objectId": object_id, "category": card.get("category"), "weight": card.get("weight"),
         "profile_id": profile.get("id"), "profile_revision": profile.get("revision"),
@@ -61,7 +65,7 @@ def asset_card(object_id, profiles, index, library=None, *, profile=None, materi
                              "name_similarity" if mesh.get("thumbnail") else None),
         "thumbnail_match_score": None if official_thumbnail else mesh.get("thumbnail_match_score"),
         "first_mesh_name": mesh.get("name"),
-        "materials": _materials(names, candidates, bindings or {}),
+        "materials": rows,
     }
 
 

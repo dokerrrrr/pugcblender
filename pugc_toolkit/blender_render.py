@@ -9,10 +9,12 @@ from mathutils import Vector
 import numpy as np
 
 from .resources import CATALOG
+from .materials import (MaterialBindings, archive_item, image_entry, material_counts, material_issue,
+                        read_bindings, unmatched_binding_diagnostics)
 from .ugc_project import load_json
 
 
-def material(name, color, path=None, packed=None, *, pack_image=False):
+def material(name, color, path=None, packed=None, *, pack_image=False, alpha_test=0, alpha_mask=None):
     mat = bpy.data.materials.new(name)
     mat.diffuse_color = color
     mat.use_nodes = True
@@ -41,6 +43,31 @@ def material(name, color, path=None, packed=None, *, pack_image=False):
                 tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
                 tex.image = image
                 mat.node_tree.links.new(tex.outputs["Color"], node.inputs["Base Color"])
+                if alpha_test:
+                    alpha = None
+                    if image.depth in {32, 64, 128}:
+                        alpha = tex.outputs["Alpha"]
+                    elif alpha_mask:
+                        try:
+                            mask = bpy.data.images.load(str(alpha_mask), check_existing=True)
+                        except (RuntimeError, OSError):
+                            mask = None
+                        if mask is not None and all(mask.size):
+                            if pack_image and not mask.packed_file:
+                                mask.pack()
+                            mask.colorspace_settings.name = "Non-Color"
+                            mask_node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+                            mask_node.image = mask
+                            alpha = mask_node.outputs["Alpha" if mask.depth in {32, 64, 128} else "Color"]
+                    if alpha is not None:
+                        cutout = mat.node_tree.nodes.new("ShaderNodeMath")
+                        cutout.operation = "GREATER_THAN"
+                        cutout.inputs[1].default_value = float(np.nextafter(np.float32(alpha_test), np.float32(0)))
+                        mat.node_tree.links.new(alpha, cutout.inputs[0])
+                        mat.node_tree.links.new(cutout.outputs[0], node.inputs["Alpha"])
+                        if hasattr(mat, "alpha_threshold"):
+                            mat.blend_method = "CLIP"
+                            mat.alpha_threshold = alpha_test
         except (RuntimeError, OSError):
             issue = "missing_image"
     return mat, issue
@@ -61,49 +88,54 @@ def mesh(name, vertices, triangles, uv, materials, indices):
 
 
 class GameMaterials:
-    def __init__(self, textures, bindings, directory, *, pack_images=False):
-        self.textures = textures
-        self.matches = load_json(CATALOG / "texture_material_candidates.json")
-        self.confirmed = load_json(bindings) if bindings else {}
+    def __init__(self, textures, bindings, directory, *, pack_images=False, mesh_archive=None, policy="best-effort"):
+        self.archives = [archive for archive in (textures, mesh_archive) if archive is not None]
         self.directory = directory
         self.pack_images = pack_images
         self.rows = []
+        self.diagnostics = []
+        self.resolver = MaterialBindings(self.archives, load_json(CATALOG / "texture_material_candidates.json"),
+                                         read_bindings(bindings), self.diagnostics, policy=policy)
 
-    def create(self, oid, name):
-        candidate = next((entry.get("diffuse_guess") for entry in self.matches.get(str(oid), [])
-                          if entry["source_material"] == name), None)
-        confirmed = self.confirmed.get(name)
-        path = confirmed or candidate
-        binding = "confirmed" if confirmed else "name_similarity" if candidate else "missing_binding"
-        row = {"objectId": oid, "material": name, "texture": path, "binding": binding}
-        local = None
-        if path:
-            if path in self.textures.NameToInfo:
-                local = self.directory / (hashlib.sha256(path.encode()).hexdigest() + Path(path).suffix)
-                if not local.exists():
-                    local.write_bytes(self.textures.read(path))
-            else:
-                row["image_issue"] = "missing_image"
-        mat, issue = material(name, (.45, .48, .52, 1), local, pack_image=self.pack_images)
-        if issue:
-            row["image_issue"] = issue
-        self.rows.append(row)
+    def _local_image(self, entry, *, mask=False):
+        if not entry or not image_entry(entry, mask=mask):
+            return None
+        path = self.directory / (hashlib.sha256(entry.encode()).hexdigest() + Path(entry).suffix)
+        if not path.exists():
+            raw = archive_item(entry, self.archives)
+            if raw is None:
+                return None
+            path.write_bytes(raw)
+        return path
+
+    def create(self, oid, row):
+        local = self._local_image(row["texture"])
+        mask = self._local_image(row.get("alpha_mask"), mask=True) if row["alpha_test"] else None
+        mat, issue = material(row["material"], (.45, .48, .52, 1), local, pack_image=self.pack_images,
+                              alpha_test=row["alpha_test"], alpha_mask=mask)
+        alpha = mat.node_tree.nodes.get("Principled BSDF").inputs["Alpha"].is_linked
+        diagnostic = material_issue(row, oid, available=local is not None and issue is None,
+                                    has_alpha=alpha, detail=issue, archive=self.archives[0].filename)
+        if diagnostic:
+            self.diagnostics.append(diagnostic)
+        self.rows.append({"objectId": oid, **row})
         return mat
 
     def mesh(self, oid, geometry):
         materials = [material("Unassigned", (.45, .48, .52, 1))[0]]
         indices = np.zeros(len(geometry.triangles), dtype=np.int32)
-        assigned = {}
+        rows = self.resolver.rows(oid, (section.material for section in geometry.sections))
+        assigned = {row["material"]: index for index, row in enumerate(rows, 1)}
+        materials.extend(self.create(oid, row) for row in rows)
         for section in geometry.sections:
-            if section.material not in assigned:
-                assigned[section.material] = len(materials)
-                materials.append(self.create(oid, section.material))
             first = section.first_triangle
-            indices[first:first + section.triangle_count] = assigned[section.material]
+            indices[first:first + section.triangle_count] = assigned.get(section.material, 0)
         return mesh(f"UGC {oid}", geometry.vertices, geometry.triangles, geometry.triangle_uvs, materials, indices)
 
     def coverage(self):
-        return {
+        counts = material_counts([{"materials": self.rows}])
+        return {**counts,
+            "state": "partial" if self.diagnostics else "complete",
             "materials": len(self.rows),
             "textured": sum(bool(row["texture"]) and "image_issue" not in row for row in self.rows),
             "confirmed": sum(row["binding"] == "confirmed" for row in self.rows),
@@ -111,6 +143,10 @@ class GameMaterials:
             "missing_bindings": sum(row["binding"] == "missing_binding" for row in self.rows),
             "image_issues": sum("image_issue" in row for row in self.rows),
         }
+
+    def report(self, ids):
+        bindings = self.resolver.binding_report(ids)
+        return bindings, [*self.diagnostics, *unmatched_binding_diagnostics(bindings)]
 
 
 def configure_cycles(scene, samples):
